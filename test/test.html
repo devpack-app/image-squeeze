@@ -140,6 +140,27 @@ try {
   ok('uploaded photo is upright (portrait, red band at the top)', echoed.height > echoed.width && isRed(topPx) && !isRed(bottomPx),
     `${echoed.width}x${echoed.height} top=${topPx.slice(0, 3)} bottom=${bottomPx.slice(0, 3)}`);
 
+  // Wide gamut: a pure Display P3 red is outside sRGB. On an sRGB canvas it gets clipped; with P3 handling it survives.
+  const pc = document.createElement('canvas'); pc.width = 600; pc.height = 400;
+  const pctx = pc.getContext('2d', { colorSpace: 'display-p3' });
+  if (pctx.getContextAttributes().colorSpace === 'display-p3') {
+    pctx.fillStyle = 'color(display-p3 1 0 0)'; pctx.fillRect(0, 0, 600, 400);
+    const p3jpeg = new File([await toBlob(pc, 'image/jpeg', 0.95)], 'p3.jpg', { type: 'image/jpeg' });
+    const readP3 = async b => { const bm = await createImageBitmap(b); const c = new OffscreenCanvas(bm.width, bm.height); const x = c.getContext('2d', { colorSpace: 'display-p3' }); x.drawImage(bm, 0, 0); return x.getImageData(bm.width >> 1, bm.height >> 1, 1, 1, { colorSpace: 'display-p3' }).data; };
+    r = await compressImage(p3jpeg, { maxWidth: 300, type: 'image/webp' });
+    const keptP3 = await readP3(r.blob);
+    ok('P3 photo keeps its saturated colors', r.colorSpace === 'display-p3' && keptP3[0] > 245 && keptP3[1] < 25, `colorSpace=${r.colorSpace} P3 pixel ${keptP3.slice(0, 3)}`);
+    r = await compressImage(p3jpeg, { maxWidth: 300, type: 'image/webp', colorSpace: 'srgb' });
+    const clipped = await readP3(r.blob);
+    ok('colorSpace: srgb clips it (shows the test can tell)', r.colorSpace === 'srgb' && clipped[1] > 25, `P3 pixel ${clipped.slice(0, 3)}`);
+    r = await compressImage(new File([await toBlob(photo(400, 300), 'image/jpeg', 0.9)], 'srgb.jpg', { type: 'image/jpeg' }), { maxWidth: 200 });
+    ok('an sRGB photo stays sRGB', r.colorSpace === 'srgb', r.colorSpace);
+  } else ok('P3 canvases not supported here (skipped)', true);
+
+  // HEIC gets a clear message instead of a generic decode error (except in Safari, which can decode it)
+  const fakeHeic = new File([new Uint8Array([0, 0, 0, 24, ...[...'ftypheic'].map(c => c.charCodeAt(0)), 0, 0, 0, 0, ...[...'mif1heic'].map(c => c.charCodeAt(0))])], 'IMG_1.HEIC', { type: '' });
+  try { await compressImage(fakeHeic); ok('HEIC error message', false, 'no error'); } catch (e) { ok('HEIC error message', /HEIC/.test(e.message), e.message); }
+
   const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   const wr = await new Promise((res, rej) => { worker.onmessage = e => res(e.data); worker.onerror = rej; worker.postMessage(big); });
   ok('works in a Web Worker', wr.ok && wr.width === 1000, JSON.stringify(wr));

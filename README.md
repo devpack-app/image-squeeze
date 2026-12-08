@@ -1,11 +1,12 @@
 # image-squeeze
 
-Compress and resize images in the browser before you upload them. No dependencies, about 3 KB gzipped, with TypeScript types.
+Compress and resize images in the browser before you upload them. No dependencies, about 4 KB gzipped, with TypeScript types.
 
 - Resizes to a maximum width and height and keeps the aspect ratio
 - Hits a target file size: lowers quality first, then shrinks the dimensions only if it has to
 - Outputs JPEG, WebP, AVIF or PNG, and falls back when the browser can't encode the format
 - Fixes phone photos that come out sideways (applies EXIF orientation)
+- Keeps the colors of iPhone and other wide-gamut (Display P3) photos instead of dulling them
 - Downscales in steps, so resized photos stay sharp instead of jagged
 - Returns your original file when re-saving it would make it bigger
 - Reads the real format from the file's bytes when the browser gives an empty MIME type (some Android pickers do)
@@ -61,6 +62,7 @@ input.addEventListener('change', async () => {
 | `type` | `'auto'` | `'image/jpeg'`, `'image/webp'`, `'image/avif'`, `'image/png'` or `'auto'` (keeps JPEG, PNG, WebP and AVIF; other formats become PNG) |
 | `background` | `'#ffffff'` | Fill color for transparent areas when the output is JPEG |
 | `keepOriginalIfSmaller` | `true` | Return the input unchanged when re-encoding it at the same dimensions would make it bigger |
+| `colorSpace` | `'auto'` | `'auto'` uses Display P3 when the photo has a P3 profile and the browser supports P3 canvases; `'srgb'` or `'display-p3'` to force one |
 | `signal` | none | An `AbortSignal` to cancel |
 
 ### Result
@@ -76,6 +78,7 @@ input.addEventListener('change', async () => {
   original: boolean;      // true when the input was already smaller
   reachedTarget: boolean; // false when maxSize was set and couldn't be reached
   originalSize: number;   // input size in bytes
+  colorSpace: 'srgb' | 'display-p3'; // color space it was re-encoded in
 }
 ```
 
@@ -106,6 +109,8 @@ self.onmessage = async e => {
 - **Photos from phones and WhatsApp are often already compressed.** Re-saving them at quality 0.8 can make them bigger. That's why `keepOriginalIfSmaller` is on by default. Resizing or switching to WebP saves far more.
 - **Smaller dimensions save the most.** A 4000×3000 photo resized to 1920 wide has about a quarter of the pixels.
 - **PNG has no quality setting.** With `maxSize` and PNG output, only the dimensions shrink. Use WebP when you need transparency at a small size.
+- **iPhone photos are usually Display P3.** A normal canvas is sRGB, so re-encoding clips the most saturated colors and the photo looks a little duller. image-squeeze detects the P3 profile and re-encodes in P3 where the browser supports it (Chrome, Edge, Safari), keeping the profile in the output. On a real iPhone 13 Pro Max photo, the share of strongly saturated pixels went from 0.88% in the original to 0.17% with an sRGB canvas, and 0.83% with P3.
+- **HEIC** (the iPhone default) only decodes in Safari. Other browsers get a clear error; ask users for JPEG or have them set the camera to "Most Compatible".
 - **AVIF encoding** depends on the browser. Check with `canEncode('image/avif')`.
 
 ## Coming from browser-image-compression

@@ -63,16 +63,17 @@ async function decode(blob) {
 }
 
 // Halve step by step before the final draw. One big downscale in a canvas skips pixels and looks jagged.
-function draw(src, width, height, background) {
+function draw(src, width, height, background, colorSpace) {
+  const opts = colorSpace === 'display-p3' ? { colorSpace } : undefined;
   let cur = src, cw = src.width, ch = src.height;
   while (cw > width * 2 && ch > height * 2) {
     const nw = Math.round(cw / 2), nh = Math.round(ch / 2);
-    const c = makeCanvas(nw, nh), x = c.getContext('2d');
+    const c = makeCanvas(nw, nh), x = c.getContext('2d', opts);
     x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
     x.drawImage(cur, 0, 0, cw, ch, 0, 0, nw, nh);
     cur = c; cw = nw; ch = nh;
   }
-  const out = makeCanvas(width, height), ctx = out.getContext('2d');
+  const out = makeCanvas(width, height), ctx = out.getContext('2d', opts);
   if (background) { ctx.fillStyle = background; ctx.fillRect(0, 0, out.width, out.height); }
   ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(cur, 0, 0, cw, ch, 0, 0, out.width, out.height);
@@ -90,9 +91,36 @@ async function pickType(want, inputType) {
   return 'image/png'; // GIF, BMP, ICO and the rest: PNG is lossless and keeps transparency
 }
 
+let p3; // whether canvases can work in Display P3 (Chrome, Edge, Safari)
+function canUseP3() {
+  if (p3 === undefined) {
+    try {
+      const x = makeCanvas(1, 1).getContext('2d', { colorSpace: 'display-p3' });
+      p3 = !!x && typeof x.getContextAttributes === 'function' && x.getContextAttributes().colorSpace === 'display-p3';
+    } catch { p3 = false; }
+  }
+  return p3;
+}
+
+// iPhones and many Android phones save photos in Display P3. Look for a P3 color profile in the file's header.
+const P3_NAMES = ['Display P3', 'DCI-P3', 'P3-D65', 'P3 D65'];
+async function isWideGamut(blob) {
+  try {
+    const b = new Uint8Array(await blob.slice(0, 256 * 1024).arrayBuffer());
+    const needles = P3_NAMES.flatMap(n => [[...n].map(c => c.charCodeAt(0)), [...n].flatMap(c => [0, c.charCodeAt(0)])]);
+    for (const n of needles) {
+      outer: for (let i = 0; i <= b.length - n.length; i++) {
+        for (let j = 0; j < n.length; j++) if (b[i + j] !== n[j]) continue outer;
+        return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
 // Some file pickers (Android, certain drag sources) give an empty or generic type. Read the real format from the first bytes.
 async function realType(blob) {
-  if (/^image\/(jpeg|png|webp|avif|gif|bmp)$/.test(blob.type)) return blob.type;
+  if (/^image\/(jpeg|png|webp|avif|gif|bmp|heic|heif)$/.test(blob.type)) return blob.type === 'image/heif' ? 'image/heic' : blob.type;
   try {
     const b = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
     const at = (o, s) => [...s].every((ch, i) => b[o + i] === ch.charCodeAt(0));
@@ -102,6 +130,7 @@ async function realType(blob) {
     if (at(4, 'ftypavif') || at(4, 'ftypavis')) return 'image/avif';
     if (at(0, 'GIF8')) return 'image/gif';
     if (at(0, 'BM')) return 'image/bmp';
+    if (at(4, 'ftyp') && /^(heic|heix|hevc|heim|heis|mif1|msf1)$/.test(String.fromCharCode(...b.slice(8, 12)))) return 'image/heic';
   } catch {}
   return blob.type;
 }
@@ -132,18 +161,25 @@ export async function compressImage(input, options = {}) {
     type: wantType = 'auto',
     background = '#ffffff',
     keepOriginalIfSmaller = true,
+    colorSpace: wantSpace = 'auto',
     signal,
   } = options;
   check(signal);
 
-  const bitmap = await decode(input);
+  const inputType = await realType(input);
+  let bitmap;
+  try { bitmap = await decode(input); } catch (err) {
+    if (inputType === 'image/heic') throw new Error('This browser can\'t decode HEIC photos (only Safari can). Ask for JPEG, or set the iPhone camera to "Most Compatible".');
+    throw err;
+  }
   try {
     check(signal);
     const srcW = bitmap.width, srcH = bitmap.height;
     const scale = Math.min(1, maxWidth / srcW, maxHeight / srcH);
     let width = Math.max(1, Math.round(srcW * scale)), height = Math.max(1, Math.round(srcH * scale));
-    const inputType = await realType(input);
     const type = await pickType(wantType, inputType);
+    // Keep wide-gamut colors: a P3 photo drawn on a normal (sRGB) canvas loses its most saturated reds, oranges and greens
+    const space = (wantSpace === 'display-p3' || (wantSpace === 'auto' && await isWideGamut(input))) && canUseP3() ? 'display-p3' : 'srgb';
     const lossy = LOSSY.has(type);
     const fill = type === 'image/jpeg' ? background : null; // JPEG has no transparency
     const q = Math.min(1, Math.max(0.01, quality));
@@ -156,7 +192,7 @@ export async function compressImage(input, options = {}) {
 
     let result = null;
     for (let round = 0; round < 8 && !result; round++) {
-      const canvas = draw(bitmap, width, height, fill);
+      const canvas = draw(bitmap, width, height, fill, space);
       check(signal);
       const top = await encode(canvas, type, lossy ? q : undefined);
       keep(top, width, height, lossy ? q : null);
@@ -192,11 +228,11 @@ export async function compressImage(input, options = {}) {
     if (keepOriginalIfSmaller && sameSize && inputType === type && input.size <= out.blob.size) {
       // re-label a file that arrived with an empty type, so it uploads with the right MIME type
       const blob = input.type === type ? input : new Blob([input], { type });
-      return { blob, name: outName(input, type), width: srcW, height: srcH, type, quality: null, original: true,
+      return { blob, name: outName(input, type), width: srcW, height: srcH, type, quality: null, original: true, colorSpace: space,
         reachedTarget: !maxSize || input.size <= maxSize, originalSize: input.size };
     }
     return { blob: out.blob, name: outName(input, out.blob.type || type), width: out.width, height: out.height,
-      type: out.blob.type || type, quality: out.quality, original: false, reachedTarget, originalSize: input.size };
+      type: out.blob.type || type, quality: out.quality, original: false, colorSpace: space, reachedTarget, originalSize: input.size };
   } finally {
     if (typeof bitmap.close === 'function') bitmap.close();
   }

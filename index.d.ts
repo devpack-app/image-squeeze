@@ -20,6 +20,11 @@ export interface CompressOptions {
   background?: string;
   /** Return the input unchanged when re-encoding it at the same size would make it bigger. Default true. */
   keepOriginalIfSmaller?: boolean;
+  /**
+   * Color space of the canvas used for re-encoding. 'auto' (default) uses Display P3 when the photo has a P3 color profile
+   * (iPhones and many Android phones) and the browser supports P3 canvases, so saturated colors aren't clipped. Otherwise sRGB.
+   */
+  colorSpace?: 'auto' | 'srgb' | 'display-p3';
   /** Cancels the work. The promise rejects with the signal's reason. */
   signal?: AbortSignal;
 }
@@ -39,6 +44,8 @@ export interface CompressResult {
   original: boolean;
   /** False when `maxSize` was set and even the smallest version is bigger. */
   reachedTarget: boolean;
+  /** Color space the image was re-encoded in. */
+  colorSpace: 'srgb' | 'display-p3';
   /** Size of the input in bytes. */
   originalSize: number;
 }

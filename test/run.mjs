@@ -63,7 +63,7 @@ try {
   const page = await browser.newPage();
   page.on('pageerror', e => console.error('page error:', e.message));
   await page.goto(`http://localhost:${port}/test/test.html`);
-  await page.waitForFunction('window.__results', { timeout: 120000 });
+  await page.waitForFunction('window.__results', { timeout: 60000 }).catch(async e => { console.log(await page.evaluate(() => document.getElementById('out').textContent)); throw e; });
   const results = await page.evaluate('window.__results');
   for (const r of results) console.log(`${r.pass ? 'PASS' : 'FAIL'}  ${r.name}  ${r.info}`);
   failed = results.filter(r => !r.pass).length;
