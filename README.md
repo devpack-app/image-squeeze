@@ -8,6 +8,7 @@ Compress and resize images in the browser before you upload them. No dependencie
 - Fixes phone photos that come out sideways (applies EXIF orientation)
 - Downscales in steps, so resized photos stay sharp instead of jagged
 - Returns your original file when re-saving it would make it bigger
+- Reads the real format from the file's bytes when the browser gives an empty MIME type (some Android pickers do)
 - Works on the main thread and in Web Workers (OffscreenCanvas), and can be cancelled with an AbortSignal
 
 **Try it online:** [devpack Image Compressor](https://devpack.app/image-compressor) is a free web app built on the same approach. Drop in a batch of photos, pick a size or a format, and download them as a ZIP. Nothing is uploaded.
@@ -120,7 +121,7 @@ self.onmessage = async e => {
 
 ## Tests
 
-The tests run in a real browser (Chrome or Edge):
+The tests run in a real browser (Chrome or Edge). They include an end-to-end case: a phone-style JPEG with camera EXIF, a sideways orientation and an empty MIME type is compressed, uploaded as multipart to a local server that checks the declared type, the real bytes, the file extension and the size limit, and the uploaded result is checked to decode upright.
 
 ```sh
 npm install

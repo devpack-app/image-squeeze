@@ -10,7 +10,32 @@ import { createRequire } from 'node:module';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript' };
+// What a strict upload endpoint checks: an allowed declared type, real bytes that match it, a matching file extension
+// and a size limit. Replies with the verdict in a header and echoes the file so the page can check it decodes upright.
+const ALLOWED = { 'image/jpeg': /\.jpe?g$/i, 'image/webp': /\.webp$/i, 'image/avif': /\.avif$/i, 'image/png': /\.png$/i };
+function sniff(b) {
+  const at = (o, s) => [...s].every((ch, i) => b[o + i] === ch.charCodeAt(0));
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  if (b[0] === 0x89 && at(1, 'PNG')) return 'image/png';
+  if (at(0, 'RIFF') && at(8, 'WEBP')) return 'image/webp';
+  if (at(4, 'ftypavif')) return 'image/avif';
+  return 'unknown';
+}
+async function upload(req, res) {
+  const chunks = [];
+  for await (const c of req) chunks.push(c);
+  const form = await new Request('http://x' + req.url, { method: 'POST', headers: req.headers, body: Buffer.concat(chunks) }).formData();
+  const file = form.get('photo'), limit = +new URL(req.url, 'http://x').searchParams.get('limit');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const v = { name: file.name, declared: file.type, sniffed: sniff(bytes), size: bytes.length, limit };
+  v.extOk = !!ALLOWED[v.declared] && ALLOWED[v.declared].test(v.name);
+  v.ok = !!ALLOWED[v.declared] && v.declared === v.sniffed && v.extOk && v.size <= limit;
+  res.writeHead(v.ok ? 200 : 422, { 'Content-Type': v.declared || 'application/octet-stream', 'X-Verdict': JSON.stringify(v) });
+  res.end(bytes);
+}
+
 const server = http.createServer(async (req, res) => {
+  if (req.method === 'POST' && req.url.startsWith('/upload')) return upload(req, res).catch(e => { res.writeHead(500, { 'X-Verdict': JSON.stringify({ error: String(e) }) }); res.end(); });
   try {
     const file = path.join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname));
     if (!file.startsWith(root)) throw new Error('outside');

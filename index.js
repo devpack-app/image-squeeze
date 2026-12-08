@@ -90,6 +90,22 @@ async function pickType(want, inputType) {
   return 'image/png'; // GIF, BMP, ICO and the rest: PNG is lossless and keeps transparency
 }
 
+// Some file pickers (Android, certain drag sources) give an empty or generic type. Read the real format from the first bytes.
+async function realType(blob) {
+  if (/^image\/(jpeg|png|webp|avif|gif|bmp)$/.test(blob.type)) return blob.type;
+  try {
+    const b = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
+    const at = (o, s) => [...s].every((ch, i) => b[o + i] === ch.charCodeAt(0));
+    if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+    if (b[0] === 0x89 && at(1, 'PNG')) return 'image/png';
+    if (at(0, 'RIFF') && at(8, 'WEBP')) return 'image/webp';
+    if (at(4, 'ftypavif') || at(4, 'ftypavis')) return 'image/avif';
+    if (at(0, 'GIF8')) return 'image/gif';
+    if (at(0, 'BM')) return 'image/bmp';
+  } catch {}
+  return blob.type;
+}
+
 function check(signal) {
   if (signal && signal.aborted) throw signal.reason || new DOMException('Aborted', 'AbortError');
 }
@@ -126,7 +142,8 @@ export async function compressImage(input, options = {}) {
     const srcW = bitmap.width, srcH = bitmap.height;
     const scale = Math.min(1, maxWidth / srcW, maxHeight / srcH);
     let width = Math.max(1, Math.round(srcW * scale)), height = Math.max(1, Math.round(srcH * scale));
-    const type = await pickType(wantType, input.type);
+    const inputType = await realType(input);
+    const type = await pickType(wantType, inputType);
     const lossy = LOSSY.has(type);
     const fill = type === 'image/jpeg' ? background : null; // JPEG has no transparency
     const q = Math.min(1, Math.max(0.01, quality));
@@ -172,8 +189,10 @@ export async function compressImage(input, options = {}) {
     const reachedTarget = !maxSize || out.blob.size <= maxSize;
     const sameSize = out.width === srcW && out.height === srcH;
     // Re-encoding an already compressed photo can make it bigger. Then the original is the better answer.
-    if (keepOriginalIfSmaller && sameSize && input.type === type && input.size <= out.blob.size) {
-      return { blob: input, name: outName(input, type), width: srcW, height: srcH, type, quality: null, original: true,
+    if (keepOriginalIfSmaller && sameSize && inputType === type && input.size <= out.blob.size) {
+      // re-label a file that arrived with an empty type, so it uploads with the right MIME type
+      const blob = input.type === type ? input : new Blob([input], { type });
+      return { blob, name: outName(input, type), width: srcW, height: srcH, type, quality: null, original: true,
         reachedTarget: !maxSize || input.size <= maxSize, originalSize: input.size };
     }
     return { blob: out.blob, name: outName(input, out.blob.type || type), width: out.width, height: out.height,

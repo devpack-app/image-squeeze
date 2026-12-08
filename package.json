@@ -1,6 +1,6 @@
 {
   "name": "image-squeeze",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Compress and resize images in the browser before upload. Target file size, WebP/AVIF/JPEG output, EXIF orientation, Web Worker support. Zero dependencies.",
   "type": "module",
   "main": "./index.js",

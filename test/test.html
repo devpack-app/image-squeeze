@@ -36,8 +36,36 @@ async function withOrientation(jpeg, orientation) {
   return new Blob([src.slice(0, 2), new Uint8Array(app1), src.slice(2)], { type: 'image/jpeg' });
 }
 
+// A full EXIF block like a camera writes: Make, Model and Orientation in IFD0 (little-endian TIFF)
+async function withExif(jpeg, { make, model, orientation }) {
+  const ascii = s => [...s].map(c => c.charCodeAt(0)).concat(0);
+  const entries = [[0x010f, 2, ascii(make)], [0x0110, 2, ascii(model)], [0x0112, 3, [orientation, 0]]];
+  const dataStart = 8 + 2 + entries.length * 12 + 4;
+  const tiff = [0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, entries.length, 0x00];
+  const extra = [];
+  const u16 = v => [v & 255, v >> 8], u32 = v => [v & 255, (v >> 8) & 255, (v >> 16) & 255, v >>> 24];
+  for (const [tag, type, val] of entries) {
+    const count = type === 2 ? val.length : 1;
+    tiff.push(...u16(tag), ...u16(type), ...u32(count));
+    if (val.length <= 4) tiff.push(...val, ...Array(4 - val.length).fill(0));
+    else { tiff.push(...u32(dataStart + extra.length)); extra.push(...val); }
+  }
+  tiff.push(0, 0, 0, 0, ...extra);
+  const payload = [0x45, 0x78, 0x69, 0x66, 0x00, 0x00, ...tiff], len = payload.length + 2;
+  const src = new Uint8Array(await jpeg.arrayBuffer());
+  return new Blob([src.slice(0, 2), new Uint8Array([0xff, 0xe1, len >> 8, len & 0xff, ...payload]), src.slice(2)]);
+}
+
+// Stored sideways (as a phone sensor records it) with a red band on the stored left edge.
+// Orientation 6 means "rotate 90° clockwise to display", which moves that left edge to the top.
+function sidewaysPhoto() {
+  const c = photo(1600, 1200), x = c.getContext('2d');
+  x.fillStyle = '#ff0000'; x.fillRect(0, 0, 240, 1200);
+  return c;
+}
+
 try {
-  const big = asFile(await toBlob(photo(4000, 3000), 'image/jpeg', 0.95), 'holiday.JPG');
+  const big =asFile(await toBlob(photo(4000, 3000), 'image/jpeg', 0.95), 'holiday.JPG');
   ok('setup', big.size > 1e6, `input ${(big.size / 1048576).toFixed(2)} MB`);
 
   let r = await compressImage(big, { maxWidth: 1920 });
@@ -84,6 +112,33 @@ try {
   const t0 = performance.now();
   await compressImage(big, { maxWidth: 1920, type: 'image/webp' });
   ok('timing 4000x3000 -> 1920 WebP', true, `${Math.round(performance.now() - t0)} ms`);
+
+  // A file with an empty MIME type (some Android pickers do this) must still be treated as the JPEG it is
+  const untyped = new File([await toBlob(photo(800, 600), 'image/jpeg', 0.9)], 'IMG_0001.jpg', { type: '' });
+  r = await compressImage(untyped, { maxWidth: 400 });
+  ok('empty MIME type: detected as JPEG, not turned into PNG', r.type === 'image/jpeg' && r.name === 'IMG_0001.jpg', `${r.type} ${r.name}`);
+  r = await compressImage(new File([await toBlob(photo(300, 200), 'image/jpeg', 0.4)], 'tiny.jpg', { type: '' }), { quality: 0.95 });
+  ok('empty MIME type: a returned original is re-labeled', r.original && r.blob.type === 'image/jpeg', `original=${r.original} blob.type=${r.blob.type}`);
+
+  // End to end: phone-style photo (camera EXIF, orientation 6, empty type) -> compress with AVIF requested -> real multipart upload.
+  // The server checks what it received: declared type, the real bytes, the filename extension and the size limit.
+  const LIMIT = 150 * 1024;
+  const exifJpeg = await withExif(await toBlob(sidewaysPhoto(), 'image/jpeg', 0.92), { make: 'TestCam', model: 'Phone 1', orientation: 6 });
+  const phoneFile = new File([exifJpeg], 'IMG_20261208_101530.jpg', { type: '' });
+  r = await compressImage(phoneFile, { maxWidth: 1200, maxSize: LIMIT, type: 'image/avif' });
+  const form = new FormData();
+  form.append('photo', r.blob, r.name);
+  const res = await fetch(`/upload?limit=${LIMIT}`, { method: 'POST', body: form });
+  const verdict = JSON.parse(res.headers.get('x-verdict') || '{}');
+  ok('upload accepted by the server checks', res.ok && verdict.ok, JSON.stringify(verdict));
+  ok('uploaded type, bytes and extension agree', verdict.declared === verdict.sniffed && verdict.extOk, `${verdict.declared} / ${verdict.sniffed} / ${verdict.name}`);
+  const echoed = await createImageBitmap(await res.blob());
+  const ec = document.createElement('canvas'); ec.width = echoed.width; ec.height = echoed.height;
+  const ex = ec.getContext('2d'); ex.drawImage(echoed, 0, 0);
+  const topPx = ex.getImageData(echoed.width / 2, 8, 1, 1).data, bottomPx = ex.getImageData(echoed.width / 2, echoed.height - 8, 1, 1).data;
+  const isRed = p => p[0] > 200 && p[1] < 70 && p[2] < 70;
+  ok('uploaded photo is upright (portrait, red band at the top)', echoed.height > echoed.width && isRed(topPx) && !isRed(bottomPx),
+    `${echoed.width}x${echoed.height} top=${topPx.slice(0, 3)} bottom=${bottomPx.slice(0, 3)}`);
 
   const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   const wr = await new Promise((res, rej) => { worker.onmessage = e => res(e.data); worker.onerror = rej; worker.postMessage(big); });
