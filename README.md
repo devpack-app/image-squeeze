@@ -1,0 +1,132 @@
+# image-squeeze
+
+Compress and resize images in the browser before you upload them. No dependencies, about 3 KB gzipped, with TypeScript types.
+
+- Resizes to a maximum width and height and keeps the aspect ratio
+- Hits a target file size: lowers quality first, then shrinks the dimensions only if it has to
+- Outputs JPEG, WebP, AVIF or PNG, and falls back when the browser can't encode the format
+- Fixes phone photos that come out sideways (applies EXIF orientation)
+- Downscales in steps, so resized photos stay sharp instead of jagged
+- Returns your original file when re-saving it would make it bigger
+- Works on the main thread and in Web Workers (OffscreenCanvas), and can be cancelled with an AbortSignal
+
+**Try it online:** [devpack Image Compressor](https://devpack.app/image-compressor) is a free web app built on the same approach. Drop in a batch of photos, pick a size or a format, and download them as a ZIP. Nothing is uploaded.
+
+## Install
+
+```sh
+npm install image-squeeze
+```
+
+Or without a build step:
+
+```html
+<script type="module">
+  import { compressImage } from 'https://cdn.jsdelivr.net/npm/image-squeeze/index.js';
+</script>
+```
+
+## Usage
+
+```js
+import { compressImage } from 'image-squeeze';
+
+input.addEventListener('change', async () => {
+  const file = input.files[0];
+  const result = await compressImage(file, {
+    maxWidth: 1920,
+    maxHeight: 1920,
+    maxSize: 500 * 1024, // 500 KB
+    type: 'image/webp',
+  });
+
+  const form = new FormData();
+  form.append('photo', result.blob, result.name); // e.g. "IMG_2041.webp"
+  await fetch('/upload', { method: 'POST', body: form });
+
+  console.log(`${file.size} -> ${result.blob.size} bytes, ${result.width}x${result.height}`);
+});
+```
+
+### Options
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `quality` | `0.8` | Encoder quality from 0 to 1 (JPEG, WebP, AVIF) |
+| `maxWidth` | none | Largest width in pixels. Images are never enlarged. |
+| `maxHeight` | none | Largest height in pixels |
+| `maxSize` | none | Target size in bytes. Quality goes down first (binary search), then the dimensions shrink. |
+| `minQuality` | `0.3` | Lowest quality the size search may use |
+| `type` | `'auto'` | `'image/jpeg'`, `'image/webp'`, `'image/avif'`, `'image/png'` or `'auto'` (keeps JPEG, PNG, WebP and AVIF; other formats become PNG) |
+| `background` | `'#ffffff'` | Fill color for transparent areas when the output is JPEG |
+| `keepOriginalIfSmaller` | `true` | Return the input unchanged when re-encoding it at the same dimensions would make it bigger |
+| `signal` | none | An `AbortSignal` to cancel |
+
+### Result
+
+```ts
+{
+  blob: Blob;            // the compressed image, or the input itself when original is true
+  name: string;          // input name with the new extension, e.g. "photo.webp"
+  width: number;
+  height: number;
+  type: string;          // MIME type of blob
+  quality: number | null; // quality used, null for PNG or a returned original
+  original: boolean;      // true when the input was already smaller
+  reachedTarget: boolean; // false when maxSize was set and couldn't be reached
+  originalSize: number;   // input size in bytes
+}
+```
+
+### Check format support
+
+```js
+import { canEncode } from 'image-squeeze';
+
+const type = (await canEncode('image/avif')) ? 'image/avif' : 'image/webp';
+```
+
+Browsers that can't encode a format quietly return PNG instead. `canEncode` checks what actually comes back. If you ask `compressImage` for a format the browser can't encode, AVIF falls back to WebP and the rest fall back to JPEG.
+
+### In a Web Worker
+
+```js
+// worker.js
+import { compressImage } from 'image-squeeze';
+
+self.onmessage = async e => {
+  const { blob, name } = await compressImage(e.data, { maxWidth: 1600, type: 'image/webp' });
+  self.postMessage({ blob, name });
+};
+```
+
+## Tips
+
+- **Photos from phones and WhatsApp are often already compressed.** Re-saving them at quality 0.8 can make them bigger. That's why `keepOriginalIfSmaller` is on by default. Resizing or switching to WebP saves far more.
+- **Smaller dimensions save the most.** A 4000×3000 photo resized to 1920 wide has about a quarter of the pixels.
+- **PNG has no quality setting.** With `maxSize` and PNG output, only the dimensions shrink. Use WebP when you need transparency at a small size.
+- **AVIF encoding** depends on the browser. Check with `canEncode('image/avif')`.
+
+## Coming from browser-image-compression
+
+| browser-image-compression | image-squeeze |
+| --- | --- |
+| `maxSizeMB: 1` | `maxSize: 1024 * 1024` |
+| `maxWidthOrHeight: 1920` | `maxWidth: 1920, maxHeight: 1920` |
+| `fileType: 'image/webp'` | `type: 'image/webp'` |
+| `initialQuality: 0.8` | `quality: 0.8` |
+| `useWebWorker: true` | call it inside your own worker (see above) |
+| returns a `File` | returns `{ blob, name, ... }`, so use `new File([result.blob], result.name, { type: result.type })` |
+
+## Tests
+
+The tests run in a real browser (Chrome or Edge):
+
+```sh
+npm install
+npm test            # or: node test/run.mjs "/path/to/chrome"
+```
+
+## License
+
+MIT © Madhushanka Rathnayake. Made by the people behind [devpack](https://devpack.app), free browser tools for developers.

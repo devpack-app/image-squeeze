@@ -1,0 +1,186 @@
+/*! image-squeeze | MIT License | https://github.com/devpack-app/image-squeeze */
+
+const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/avif': 'avif' };
+const LOSSY = new Set(['image/jpeg', 'image/webp', 'image/avif']);
+const hasDocument = typeof document !== 'undefined' && typeof document.createElement === 'function';
+
+function makeCanvas(width, height) {
+  const w = Math.max(1, Math.round(width)), h = Math.max(1, Math.round(height));
+  if (hasDocument) {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    return c;
+  }
+  if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(w, h);
+  throw new Error('image-squeeze needs a browser or a Web Worker with OffscreenCanvas.');
+}
+
+function encode(canvas, type, quality) {
+  if (typeof canvas.convertToBlob === 'function') return canvas.convertToBlob({ type, quality });
+  return new Promise((resolve, reject) =>
+    canvas.toBlob(b => (b ? resolve(b) : reject(new Error(`This browser could not encode ${type}.`))), type, quality));
+}
+
+const support = new Map();
+/**
+ * Whether this browser can encode the given image type (e.g. 'image/webp', 'image/avif').
+ * Browsers that can't encode a type silently return PNG instead, so this checks the result.
+ */
+export function canEncode(type) {
+  if (!support.has(type)) {
+    support.set(type, (async () => {
+      try {
+        const c = makeCanvas(2, 2);
+        c.getContext('2d').fillRect(0, 0, 1, 1);
+        const b = await encode(c, type, 0.5);
+        return !!b && b.type === type;
+      } catch { return false; }
+    })());
+  }
+  return support.get(type);
+}
+
+async function decode(blob) {
+  if (typeof createImageBitmap === 'function') {
+    // imageOrientation: 'from-image' applies EXIF rotation, so phone photos don't come out sideways.
+    try { return await createImageBitmap(blob, { imageOrientation: 'from-image' }); } catch {}
+    try { return await createImageBitmap(blob); } catch {}
+  }
+  if (!hasDocument) throw new Error('This browser could not decode the image.');
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error('This browser could not decode the image.'));
+      i.src = url;
+    });
+    // <img> also honors EXIF orientation in current browsers
+    const c = makeCanvas(img.naturalWidth, img.naturalHeight);
+    c.getContext('2d').drawImage(img, 0, 0);
+    return c;
+  } finally { URL.revokeObjectURL(url); }
+}
+
+// Halve step by step before the final draw. One big downscale in a canvas skips pixels and looks jagged.
+function draw(src, width, height, background) {
+  let cur = src, cw = src.width, ch = src.height;
+  while (cw > width * 2 && ch > height * 2) {
+    const nw = Math.round(cw / 2), nh = Math.round(ch / 2);
+    const c = makeCanvas(nw, nh), x = c.getContext('2d');
+    x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
+    x.drawImage(cur, 0, 0, cw, ch, 0, 0, nw, nh);
+    cur = c; cw = nw; ch = nh;
+  }
+  const out = makeCanvas(width, height), ctx = out.getContext('2d');
+  if (background) { ctx.fillStyle = background; ctx.fillRect(0, 0, out.width, out.height); }
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(cur, 0, 0, cw, ch, 0, 0, out.width, out.height);
+  return out;
+}
+
+async function pickType(want, inputType) {
+  if (want && want !== 'auto') {
+    if (await canEncode(want)) return want;
+    if (want === 'image/avif' && await canEncode('image/webp')) return 'image/webp';
+    return want === 'image/png' ? 'image/png' : 'image/jpeg';
+  }
+  if (inputType === 'image/jpeg' || inputType === 'image/png') return inputType;
+  if ((inputType === 'image/webp' || inputType === 'image/avif') && await canEncode(inputType)) return inputType;
+  return 'image/png'; // GIF, BMP, ICO and the rest: PNG is lossless and keeps transparency
+}
+
+function check(signal) {
+  if (signal && signal.aborted) throw signal.reason || new DOMException('Aborted', 'AbortError');
+}
+
+function outName(input, type) {
+  const name = typeof input.name === 'string' && input.name ? input.name : 'image';
+  return `${name.replace(/\.[a-z0-9]+$/i, '') || 'image'}.${EXT[type] || 'img'}`;
+}
+
+/**
+ * Compress and resize an image in the browser.
+ * @param {Blob} input A File or Blob (JPEG, PNG, WebP, AVIF, GIF, BMP… anything the browser can decode)
+ * @param {import('./index').CompressOptions} [options]
+ * @returns {Promise<import('./index').CompressResult>}
+ */
+export async function compressImage(input, options = {}) {
+  if (!input || typeof input.arrayBuffer !== 'function') throw new TypeError('compressImage expects a File or Blob.');
+  const {
+    quality = 0.8,
+    minQuality = 0.3,
+    maxWidth = Infinity,
+    maxHeight = Infinity,
+    maxSize,
+    type: wantType = 'auto',
+    background = '#ffffff',
+    keepOriginalIfSmaller = true,
+    signal,
+  } = options;
+  check(signal);
+
+  const bitmap = await decode(input);
+  try {
+    check(signal);
+    const srcW = bitmap.width, srcH = bitmap.height;
+    const scale = Math.min(1, maxWidth / srcW, maxHeight / srcH);
+    let width = Math.max(1, Math.round(srcW * scale)), height = Math.max(1, Math.round(srcH * scale));
+    const type = await pickType(wantType, input.type);
+    const lossy = LOSSY.has(type);
+    const fill = type === 'image/jpeg' ? background : null; // JPEG has no transparency
+    const q = Math.min(1, Math.max(0.01, quality));
+    const qMin = Math.min(q, Math.max(0.01, minQuality));
+
+    let best = null; // smallest result seen, used if the target can't be reached
+    const keep = (blob, w, h, usedQ) => {
+      if (!best || blob.size < best.blob.size) best = { blob, width: w, height: h, quality: usedQ };
+    };
+
+    let result = null;
+    for (let round = 0; round < 8 && !result; round++) {
+      const canvas = draw(bitmap, width, height, fill);
+      check(signal);
+      const top = await encode(canvas, type, lossy ? q : undefined);
+      keep(top, width, height, lossy ? q : null);
+      if (!maxSize || top.size <= maxSize) { result = best = { blob: top, width, height, quality: lossy ? q : null }; break; }
+
+      if (lossy) {
+        // Binary search for the highest quality that still fits under maxSize
+        let lo = qMin, hi = q, fit = null;
+        const low = await encode(canvas, type, lo);
+        keep(low, width, height, lo);
+        if (low.size <= maxSize) {
+          fit = { blob: low, width, height, quality: lo };
+          for (let i = 0; i < 6; i++) {
+            check(signal);
+            const mid = (lo + hi) / 2, b = await encode(canvas, type, mid);
+            keep(b, width, height, mid);
+            if (b.size <= maxSize) { fit = { blob: b, width, height, quality: mid }; lo = mid; } else hi = mid;
+          }
+        }
+        if (fit) { result = fit; break; }
+      }
+
+      // Too big even at the lowest quality: shrink the dimensions in proportion to how far off we are
+      const k = Math.max(0.5, Math.min(0.9, Math.sqrt(maxSize / best.blob.size) * 0.95));
+      if (Math.min(width, height) * k < 16) break;
+      width = Math.max(1, Math.round(width * k)); height = Math.max(1, Math.round(height * k));
+    }
+
+    const out = result || best;
+    const reachedTarget = !maxSize || out.blob.size <= maxSize;
+    const sameSize = out.width === srcW && out.height === srcH;
+    // Re-encoding an already compressed photo can make it bigger. Then the original is the better answer.
+    if (keepOriginalIfSmaller && sameSize && input.type === type && input.size <= out.blob.size) {
+      return { blob: input, name: outName(input, type), width: srcW, height: srcH, type, quality: null, original: true,
+        reachedTarget: !maxSize || input.size <= maxSize, originalSize: input.size };
+    }
+    return { blob: out.blob, name: outName(input, out.blob.type || type), width: out.width, height: out.height,
+      type: out.blob.type || type, quality: out.quality, original: false, reachedTarget, originalSize: input.size };
+  } finally {
+    if (typeof bitmap.close === 'function') bitmap.close();
+  }
+}
+
+export default compressImage;

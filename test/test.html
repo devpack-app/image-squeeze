@@ -1,0 +1,95 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>image-squeeze tests</title>
+<pre id="out"></pre>
+<script type="module">
+import { compressImage, canEncode } from '../index.js';
+
+const results = [];
+const ok = (name, pass, info = '') => { results.push({ name, pass: !!pass, info }); document.getElementById('out').textContent += `${pass ? 'PASS' : 'FAIL'} ${name} ${info}\n`; };
+
+// A photo-like test image: gradients plus noise, so the encoder has real detail to work on
+function photo(w, h, alpha = false) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d');
+  const g = x.createLinearGradient(0, 0, w, h); g.addColorStop(0, '#3a7bd5'); g.addColorStop(0.5, '#f4d03f'); g.addColorStop(1, '#16a085');
+  x.fillStyle = g; x.fillRect(0, 0, w, h);
+  const d = x.getImageData(0, 0, w, h);
+  let s = 1; const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < d.data.length; i += 4) {
+    const n = (rnd() - 0.5) * 60; d.data[i] += n; d.data[i + 1] += n; d.data[i + 2] += n;
+    if (alpha) d.data[i + 3] = (i / 4) % w < w / 2 ? 0 : 255;
+  }
+  x.putImageData(d, 0, 0);
+  return c;
+}
+const toBlob = (c, type, q) => new Promise(r => c.toBlob(r, type, q));
+const asFile = (b, name) => new File([b], name, { type: b.type });
+
+// Insert an EXIF APP1 segment with the given orientation right after the JPEG's SOI marker
+async function withOrientation(jpeg, orientation) {
+  const src = new Uint8Array(await jpeg.arrayBuffer());
+  const tiff = [0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, orientation, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+  const payload = [0x45, 0x78, 0x69, 0x66, 0x00, 0x00, ...tiff];
+  const len = payload.length + 2;
+  const app1 = [0xff, 0xe1, len >> 8, len & 0xff, ...payload];
+  return new Blob([src.slice(0, 2), new Uint8Array(app1), src.slice(2)], { type: 'image/jpeg' });
+}
+
+try {
+  const big = asFile(await toBlob(photo(4000, 3000), 'image/jpeg', 0.95), 'holiday.JPG');
+  ok('setup', big.size > 1e6, `input ${(big.size / 1048576).toFixed(2)} MB`);
+
+  let r = await compressImage(big, { maxWidth: 1920 });
+  ok('resize to maxWidth', r.width === 1920 && r.height === 1440 && r.blob.size < big.size && r.type === 'image/jpeg' && r.name === 'holiday.jpg',
+    `${r.width}x${r.height} ${(r.blob.size / 1024).toFixed(0)} KB q=${r.quality} name=${r.name}`);
+
+  r = await compressImage(big, { maxSize: 200 * 1024 });
+  ok('maxSize 200 KB', r.blob.size <= 200 * 1024 && r.reachedTarget, `${r.width}x${r.height} ${(r.blob.size / 1024).toFixed(0)} KB q=${r.quality?.toFixed(3)}`);
+
+  r = await compressImage(big, { type: 'image/webp', maxWidth: 1200 });
+  ok('WebP output', r.type === 'image/webp' && r.name === 'holiday.webp', `${(r.blob.size / 1024).toFixed(0)} KB`);
+
+  const avif = await canEncode('image/avif');
+  r = await compressImage(big, { type: 'image/avif', maxWidth: 800 });
+  ok('AVIF or fallback', avif ? r.type === 'image/avif' : r.type === 'image/webp', `canEncode(avif)=${avif} -> ${r.type}`);
+
+  const transparent = asFile(await toBlob(photo(400, 200, true), 'image/png'), 'logo.png');
+  r = await compressImage(transparent, { type: 'image/jpeg', background: '#ff0000' });
+  const bmp = await createImageBitmap(r.blob); const cc = document.createElement('canvas'); cc.width = bmp.width; cc.height = bmp.height;
+  const cx = cc.getContext('2d'); cx.drawImage(bmp, 0, 0); const px = cx.getImageData(10, 100, 1, 1).data;
+  ok('transparent PNG -> JPEG uses background', px[0] > 200 && px[1] < 60 && px[2] < 60, `pixel ${px[0]},${px[1]},${px[2]}`);
+
+  r = await compressImage(transparent);
+  ok('auto keeps PNG', r.type === 'image/png', r.type);
+
+  const small = asFile(await toBlob(photo(800, 600), 'image/jpeg', 0.5), 'whatsapp.jpg');
+  r = await compressImage(small, { quality: 0.95 });
+  ok('keeps an original that is already smaller', r.original && r.blob === small, `original=${r.original}`);
+  r = await compressImage(small, { quality: 0.95, keepOriginalIfSmaller: false });
+  ok('keepOriginalIfSmaller: false re-encodes', !r.original && r.blob !== small, `${small.size} -> ${r.blob.size}`);
+
+  const rotated = await withOrientation(await toBlob(photo(200, 100), 'image/jpeg', 0.9), 6);
+  r = await compressImage(rotated);
+  ok('applies EXIF orientation', r.width === 100 && r.height === 200, `${r.width}x${r.height}`);
+
+  r = await compressImage(big, { maxSize: 3000 });
+  ok('tiny target shrinks the dimensions', r.width < 4000 && r.blob.size <= 3000 === r.reachedTarget, `${r.width}x${r.height} ${r.blob.size} B reached=${r.reachedTarget}`);
+
+  const ac = new AbortController(); ac.abort();
+  try { await compressImage(big, { signal: ac.signal }); ok('abort', false); } catch (e) { ok('abort', e.name === 'AbortError', e.name); }
+
+  try { await compressImage('nope'); ok('rejects non-Blob', false); } catch (e) { ok('rejects non-Blob', e instanceof TypeError); }
+
+  const t0 = performance.now();
+  await compressImage(big, { maxWidth: 1920, type: 'image/webp' });
+  ok('timing 4000x3000 -> 1920 WebP', true, `${Math.round(performance.now() - t0)} ms`);
+
+  const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+  const wr = await new Promise((res, rej) => { worker.onmessage = e => res(e.data); worker.onerror = rej; worker.postMessage(big); });
+  ok('works in a Web Worker', wr.ok && wr.width === 1000, JSON.stringify(wr));
+} catch (e) {
+  ok('unexpected error', false, e && (e.stack || e.message || e));
+}
+window.__results = results;
+</script>

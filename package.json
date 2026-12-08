@@ -1,0 +1,49 @@
+{
+  "name": "image-squeeze",
+  "version": "0.1.0",
+  "description": "Compress and resize images in the browser before upload. Target file size, WebP/AVIF/JPEG output, EXIF orientation, Web Worker support. Zero dependencies.",
+  "type": "module",
+  "main": "./index.js",
+  "module": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "files": [
+    "index.js",
+    "index.d.ts"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "test": "node test/run.mjs"
+  },
+  "devDependencies": {
+    "puppeteer-core": "^24.0.0"
+  },
+  "keywords": [
+    "image",
+    "compress",
+    "compression",
+    "resize",
+    "browser",
+    "canvas",
+    "webp",
+    "avif",
+    "jpeg",
+    "upload",
+    "exif",
+    "web-worker",
+    "browser-image-compression"
+  ],
+  "author": "Madhushanka Rathnayake",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/devpack-app/image-squeeze.git"
+  },
+  "bugs": "https://github.com/devpack-app/image-squeeze/issues",
+  "homepage": "https://github.com/devpack-app/image-squeeze#readme"
+}
