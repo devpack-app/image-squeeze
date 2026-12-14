@@ -88,6 +88,32 @@ try {
   const cx = cc.getContext('2d'); cx.drawImage(bmp, 0, 0); const px = cx.getImageData(10, 100, 1, 1).data;
   ok('transparent PNG -> JPEG uses background', px[0] > 200 && px[1] < 60 && px[2] < 60, `pixel ${px[0]},${px[1]},${px[2]}`);
 
+  for (const value of [null, '', 0, -1, NaN, Infinity, '50']) {
+    const result = await compressImage(transparent, { maxWidth: value, maxHeight: value, maxSize: value });
+    ok('ignore invalid limits ' + JSON.stringify([String(value)]), result.width === 400 && result.height === 200);
+  }
+  const resized = await compressImage(transparent, { maxWidth: -1, maxHeight: 100 });
+  ok('valid height still applies', resized.width === 200 && resized.height === 100);
+  for (const background of [null, '', 'not-a-color']) {
+    const result = await compressImage(transparent, { type: 'image/jpeg', background, quality: null });
+    const image = await createImageBitmap(result.blob);
+    cx.drawImage(image, 0, 0);
+    image.close();
+    const pixel = cx.getImageData(10, 100, 1, 1).data;
+    ok('white fallback ' + JSON.stringify(background), pixel.every(channel => channel > 245) && result.quality === 0.8);
+  }
+  const warnings = [];
+  const warn = console.warn;
+  try {
+    console.warn = message => warnings.push(message);
+    const result = await compressImage(transparent, { type: 'image/jpeg', quality: 2, minQuality: -1 });
+    ok('warn and clamp quality', warnings.length === 2 && result.quality === 1);
+  } finally { console.warn = warn; }
+  for (const type of ['webp', '', 'image/unknown']) {
+    try { await compressImage(transparent, { type }); ok('reject ' + type, false); }
+    catch (error) { ok('reject ' + type, error instanceof TypeError && error.message.includes('image/webp')); }
+  }
+
   r = await compressImage(transparent);
   ok('auto keeps PNG', r.type === 'image/png', r.type);
 

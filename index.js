@@ -74,10 +74,27 @@ function draw(src, width, height, background, colorSpace) {
     cur = c; cw = nw; ch = nh;
   }
   const out = makeCanvas(width, height), ctx = out.getContext('2d', opts);
-  if (background) { ctx.fillStyle = background; ctx.fillRect(0, 0, out.width, out.height); }
+  if (background !== null) {
+    // Canvas ignores invalid fillStyle assignments, including in workers.
+    ctx.fillStyle = '#ffffff';
+    if (typeof background === 'string') ctx.fillStyle = background;
+    ctx.fillRect(0, 0, out.width, out.height);
+  }
   ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(cur, 0, 0, cw, ch, 0, 0, out.width, out.height);
   return out;
+}
+
+function positiveLimit(value, fallback) {
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+function qualityOption(name, value, fallback) {
+  if (value == null) return fallback;
+  if (!Number.isFinite(value) || value < 0 || value > 1) {
+    console.warn(`image-squeeze: ${name} must be a number from 0 to 1.`);
+  }
+  return Number.isFinite(value) ? Math.max(0.01, Math.min(1, value)) : fallback;
 }
 
 async function pickType(want, inputType) {
@@ -152,19 +169,21 @@ function outName(input, type) {
  */
 export async function compressImage(input, options = {}) {
   if (!input || typeof input.arrayBuffer !== 'function') throw new TypeError('compressImage expects a File or Blob.');
-  const {
-    quality = 0.8,
-    minQuality = 0.3,
-    maxWidth = Infinity,
-    maxHeight = Infinity,
-    maxSize,
-    type: wantType = 'auto',
-    background = '#ffffff',
-    keepOriginalIfSmaller = true,
-    colorSpace: wantSpace = 'auto',
-    signal,
-  } = options;
+  const o = options ?? {};
+  const { signal } = o;
   check(signal);
+  const wantType = o.type ?? 'auto';
+  if (wantType !== 'auto' && wantType !== 'image/png' && !LOSSY.has(wantType)) {
+    throw new TypeError('image-squeeze: type must be auto, image/jpeg, image/png, image/webp or image/avif.');
+  }
+  const maxWidth = positiveLimit(o.maxWidth, Infinity);
+  const maxHeight = positiveLimit(o.maxHeight, Infinity);
+  const maxSize = positiveLimit(o.maxSize, 0);
+  const q = qualityOption('quality', o.quality, 0.8);
+  const qMin = Math.min(q, qualityOption('minQuality', o.minQuality, 0.3));
+  const background = o.background ?? '#ffffff';
+  const keepOriginalIfSmaller = o.keepOriginalIfSmaller ?? true;
+  const wantSpace = o.colorSpace ?? 'auto';
 
   const inputType = await realType(input);
   let bitmap;
@@ -182,8 +201,6 @@ export async function compressImage(input, options = {}) {
     const space = (wantSpace === 'display-p3' || (wantSpace === 'auto' && await isWideGamut(input))) && canUseP3() ? 'display-p3' : 'srgb';
     const lossy = LOSSY.has(type);
     const fill = type === 'image/jpeg' ? background : null; // JPEG has no transparency
-    const q = Math.min(1, Math.max(0.01, quality));
-    const qMin = Math.min(q, Math.max(0.01, minQuality));
 
     let best = null; // smallest result seen, used if the target can't be reached
     const keep = (blob, w, h, usedQ) => {

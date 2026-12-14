@@ -2,31 +2,31 @@ export type OutputType = 'auto' | 'image/jpeg' | 'image/webp' | 'image/avif' | '
 
 export interface CompressOptions {
   /** Encoder quality from 0 to 1 for JPEG, WebP and AVIF. Default 0.8. */
-  quality?: number;
+  quality?: number | null;
   /** Lowest quality the size search may go down to when `maxSize` is set. Default 0.3. */
-  minQuality?: number;
+  minQuality?: number | null;
   /** Largest output width in pixels. The aspect ratio is kept. The image is never enlarged. */
-  maxWidth?: number;
+  maxWidth?: number | null;
   /** Largest output height in pixels. The aspect ratio is kept. The image is never enlarged. */
-  maxHeight?: number;
+  maxHeight?: number | null;
   /** Target size in bytes. Quality goes down first, then the dimensions shrink until it fits. */
-  maxSize?: number;
+  maxSize?: number | null;
   /**
    * Output format. 'auto' (default) keeps JPEG, PNG, WebP and AVIF and turns other formats into PNG.
    * If the browser can't encode the format you ask for, AVIF falls back to WebP and other types fall back to JPEG.
    */
-  type?: OutputType;
+  type?: OutputType | null;
   /** Fill color for transparent areas when the output is JPEG. Default '#ffffff'. */
-  background?: string;
+  background?: string | null;
   /** Return the input unchanged when re-encoding it at the same size would make it bigger. Default true. */
-  keepOriginalIfSmaller?: boolean;
+  keepOriginalIfSmaller?: boolean | null;
   /**
    * Color space of the canvas used for re-encoding. 'auto' (default) uses Display P3 when the photo has a P3 color profile
    * (iPhones and many Android phones) and the browser supports P3 canvases, so saturated colors aren't clipped. Otherwise sRGB.
    */
-  colorSpace?: 'auto' | 'srgb' | 'display-p3';
+  colorSpace?: 'auto' | 'srgb' | 'display-p3' | null;
   /** Cancels the work. The promise rejects with the signal's reason. */
-  signal?: AbortSignal;
+  signal?: AbortSignal | null;
 }
 
 export interface CompressResult {
@@ -51,7 +51,7 @@ export interface CompressResult {
 }
 
 /** Compress and resize an image in the browser. Works on the main thread and in Web Workers. */
-export function compressImage(input: Blob, options?: CompressOptions): Promise<CompressResult>;
+export function compressImage(input: Blob, options?: CompressOptions | null): Promise<CompressResult>;
 
 /** Whether this browser can encode the given type, e.g. canEncode('image/avif'). */
 export function canEncode(type: string): Promise<boolean>;

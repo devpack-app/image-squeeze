@@ -14,6 +14,8 @@ Compress and resize images in the browser before you upload them. No dependencie
 
 **Try it online:** [devpack Image Compressor](https://devpack.app/image-compressor) is a free web app built on the same approach. Drop in a batch of photos, pick a size or a format, and download them as a ZIP. Nothing is uploaded.
 
+The web app also reduces PNGs to a palette of up to 256 colors. This package does not quantize PNGs, so its files can be larger.
+
 ## Install
 
 ```sh
@@ -64,6 +66,10 @@ input.addEventListener('change', async () => {
 | `keepOriginalIfSmaller` | `true` | Return the input unchanged when re-encoding it at the same dimensions would make it bigger |
 | `colorSpace` | `'auto'` | `'auto'` uses Display P3 when the photo has a P3 profile and the browser supports P3 canvases; `'srgb'` or `'display-p3'` to force one |
 | `signal` | none | An `AbortSignal` to cancel |
+
+Pass `null` or omit an option to use its default. Only positive finite numbers limit width, height or file size. Invalid JPEG background colors fall back to white. Quality values outside 0–1 trigger a warning and are clamped to 0.01–1. Non-finite or nonnumeric quality values warn and use the default.
+
+Unknown output types reject with a `TypeError`. Use `image/webp`, for example, instead of `webp`. Browser fallback still applies for recognized formats.
 
 ### Result
 
